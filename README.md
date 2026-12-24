@@ -15,6 +15,7 @@ iPadのSafariで動く、PDF手書きアプリ。PDFと書き込みは端末の�
 | `js/ink.js` | 線の描画と消しゴムの計算 |
 | `js/store.js` | 端末内への保存 |
 | `js/export.js` | 書き込み入りPDFの作成 |
+| `js/backup.js` | 全データのバックアップと復元 |
 | `vendor/` | pdf.js 5.5.207（表示）、pdf-lib 1.17.1（書き出し） |
 
 pdf.js 5.6.83〜6.2.107 には重大な脆弱性（GHSA-hq66-cqwq-w95j）があるため、更新するときは避ける。

@@ -24,6 +24,9 @@ button:disabled { opacity: .3; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 18px; background: var(--accent); color: #fff; font-weight: 600; }
 
+.plain { padding: 0 14px; color: var(--accent); font-weight: 600; }
+.head-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+
 /* 一覧 */
 #library {
   height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch;
@@ -70,11 +73,17 @@ h1 { font-size: 26px; line-height: 1.3; margin: 0; }
 .eraser .size i { background: none; border: 1.5px solid currentColor; }
 #scroller { position: relative; flex: 1; min-height: 0; overflow: auto scroll; overscroll-behavior: none; touch-action: none; cursor: crosshair; }
 .pages { position: relative; }
-.page { position: absolute; background: #fff; box-shadow: 0 1px 4px rgb(27 36 48 / .28); isolation: isolate; overflow: hidden; }
+.page { position: absolute; background: #fff; box-shadow: 0 1px 4px rgb(27 36 48 / .28); isolation: isolate; }
+.page:has(.select) { z-index: 1; }
 .page canvas { position: absolute; display: block; }
 .page .hl { mix-blend-mode: multiply; z-index: 1; }
 .page .pen { z-index: 2; }
 .page.failed::after { content: "このページは表示できませんでした"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--sub); }
+.page .select { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; overflow: visible; pointer-events: none; }
+.select * { vector-effect: non-scaling-stroke; stroke: var(--accent); }
+.select .lasso { fill: rgb(31 85 196 / .07); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.select circle { fill: #fff; stroke-width: 2; }
+.hint { padding: 0 8px; color: var(--sub); font-size: 14px; white-space: nowrap; }
 .eraser-cursor { position: absolute; left: 0; top: 0; z-index: 3; border-radius: 50%; border: 1.5px solid #333; background: rgb(255 255 255 / .4); pointer-events: none; }
 
 /* ダイアログ・通知 */
@@ -93,9 +102,9 @@ dialog .danger.solid { background: var(--danger); color: #fff; }
 @media (max-width: 900px) {
   .tool { padding: 0 9px; font-size: 14px; }
   #tools { gap: 0 10px; }
-  #finger { font-size: 0; gap: 0; }
+  #finger, [data-tool]:not([aria-pressed=true]) { font-size: 0; gap: 0; }
 }
 @media (max-width: 600px) {
-  .tool { font-size: 0; gap: 0; }
+  [data-tool] { font-size: 0; gap: 0; }
   #zoom { display: none; }
 }
