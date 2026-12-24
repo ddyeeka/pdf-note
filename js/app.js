@@ -1,5 +1,6 @@
 import * as pdfjs from '../vendor/pdfjs/pdf.min.mjs';
 import * as store from './store.js';
+import { BackupError, makeBackup, restoreBackup } from './backup.js';
 import { drawStroke } from './ink.js';
 import { Viewer } from './viewer.js';
 
@@ -178,6 +179,7 @@ const viewer = new Viewer($('scroller'), {
     $('redo').disabled = !viewer.redoStack.length;
   },
   page(i) { $('page').textContent = `${i + 1} / ${current.doc.pages}`; },
+  select() { renderTools(); },
   zoom(z) { $('zoom').textContent = `${Math.round(z / viewer.fitZoom() * 100)}%`; },
 });
 
@@ -195,6 +197,7 @@ async function openDoc(doc) {
     $('library').hidden = true;
     $('editor').hidden = false;
     await viewer.open(pdf, ink, doc.view);
+    renderTools();
   } catch (e) {
     console.error(e);
     pdf?.loadingTask.destroy();
@@ -267,27 +270,90 @@ async function exportPdf() {
   } finally {
     busy();
   }
+  await deliver(file, '書き込み入りPDFができました',
+    flattened ? 'このPDFは保護されているため、各ページを画像にして作りました。文字の選択や検索はできません。' : '');
+}
+
+/** できたファイルを渡す。保存や共有まで進んだら true */
+async function deliver(file, title, note = '') {
   // 共有はボタンを押した直後しか許可されないので、作り終えてから押してもらう
   const share = matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] });
   const r = await ask({
-    title: '書き込み入りPDFができました',
-    text: `${file.name}（${(file.size / 1048576).toFixed(1)} MB）` +
-      (flattened ? '　このPDFは保護されているため、各ページを画像にして作りました。文字の選択や検索はできません。' : ''),
+    title, text: `${file.name}（${(file.size / 1048576).toFixed(1)} MB）　${note}`,
     buttons: [CANCEL, { label: share ? '共有・保存' : 'ダウンロード', value: 'ok', kind: 'primary' }],
   });
-  if (!r.value) return;
+  if (!r.value) return false;
   if (share) {
     try {
       await navigator.share({ files: [file] });
-      return;
+      return true;
     } catch (e) {
-      if (e.name === 'AbortError') return;
+      if (e.name === 'AbortError') return false;
       console.error(e);
     }
   }
   const a = h('a', { href: URL.createObjectURL(file), download: file.name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  return true;
+}
+
+// ---- バックアップ ----
+
+async function backupMenu() {
+  const last = Number(localStorage.getItem('lastBackup'));
+  const r = await ask({
+    title: 'バックアップ',
+    text: `すべてのPDFと書き込みを1つのファイルに保存します。${last ? `前回は${dateText(last)}です。` : 'まだ一度も保存していません。'}`,
+    buttons: [CANCEL, { label: '復元する', value: 'restore' }, { label: '保存する', value: 'save', kind: 'primary' }],
+  });
+  if (r.value === 'restore') $('backup-file').click();
+  if (r.value === 'save') await saveBackup();
+}
+
+async function saveBackup() {
+  let file, count;
+  try {
+    busy('バックアップを作っています…');
+    const b = await makeBackup((i, n) => busy(`バックアップを作っています… ${i} / ${n}`));
+    count = b.count;
+    const d = new Date(), two = (n) => String(n).padStart(2, '0');
+    file = new File(b.parts, `PDFノート_${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.pdfnote`,
+      { type: 'application/octet-stream' });
+  } catch (e) {
+    console.error(e);
+    toast('バックアップを作れませんでした。端末の空き容量を確認してください。');
+    return;
+  } finally {
+    busy();
+  }
+  if (!count) { toast('保存するPDFがまだありません。'); return; }
+  if (await deliver(file, 'バックアップができました', `PDF ${count}件ぶん。「ファイル」アプリやiCloud Driveなどに保存してください。`)) {
+    localStorage.setItem('lastBackup', String(Date.now()));
+  }
+}
+
+async function restore(file) {
+  let n;
+  try {
+    busy('バックアップを読み込んでいます…');
+    n = await restoreBackup(file, (i, all) => busy(`復元しています… ${i} / ${all}`));
+  } catch (e) {
+    console.error(e);
+    toast(e instanceof BackupError ? e.message : '復元の途中で止まりました。端末の空き容量を確認してください。もう一度行うと、残りから続けられます。');
+    return;
+  } finally {
+    busy();
+    await showLibrary();
+  }
+  if (n.added + n.copied) navigator.storage?.persist?.().catch(() => {});
+  await ask({
+    title: '復元が終わりました',
+    text: [n.added && `${n.added}件を追加しました。`,
+      n.copied && `${n.copied}件は今の書き込みと内容が違うため、「（復元）」を付けて別に追加しました。`,
+      n.skipped && `${n.skipped}件はすでにあるため、そのままです。`].filter(Boolean).join('') || '中身は空でした。',
+    buttons: [{ label: '閉じる', value: '', kind: 'primary' }],
+  });
 }
 
 // ---- 道具 ----
@@ -296,12 +362,39 @@ const TOOLS = {
   pen: { colors: ['#1a1a1a', '#1f4fd1', '#d92d20', '#1b8a4b', '#ffffff'], sizes: [1, 1.8, 3, 5], dots: [4, 7, 11, 16] },
   hl: { colors: ['#ffec5c', '#a8f07a', '#ffb3d1', '#9adcff', '#ffcb80'], sizes: [8, 14, 22], dots: [8, 13, 19] },
   eraser: { sizes: [14, 28, 56], dots: [9, 15, 22] },
+  lasso: { sizes: [], dots: [] },
 };
 const prefs = {
   tool: 'pen', finger: false,
-  pen: { color: '#1a1a1a', size: 1.8 }, hl: { color: '#ffec5c', size: 14 }, eraser: { size: 28, whole: false },
+  pen: { color: '#1a1a1a', size: 1.8 }, hl: { color: '#ffec5c', size: 14 }, eraser: { size: 28, whole: false }, lasso: {},
 };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem('prefs'))); } catch { /* 初回や壊れた設定は既定値で続ける */ }
+
+const COLOR_NAMES = { pen: ['黒', '青', '赤', '緑', '白'], hl: ['黄', '緑', 'ピンク', '水色', 'オレンジ'] };
+
+/** 投げ縄を選んでいる間は、色の場所に操作、太さの場所に変更先の色を出す */
+function renderLasso() {
+  const { sel, clip } = viewer;
+  const action = (label, enabled, fn) => {
+    const b = h('button', { className: 'tool', textContent: label, disabled: !enabled });
+    b.onclick = fn;
+    return b;
+  };
+  $('colors').replaceChildren(
+    action('コピー', sel, () => viewer.copy()), action('複製', sel, () => viewer.duplicate()),
+    action('削除', sel, () => viewer.removeSelection()), action('貼り付け', clip, () => viewer.paste()));
+  if (!sel) {
+    $('sizes').replaceChildren(h('span', { className: 'hint', textContent: '囲むかタップして選択' }));
+    return;
+  }
+  const type = sel.strokes.some((s) => s.t === 'pen') ? 'pen' : 'hl';
+  $('sizes').replaceChildren(...TOOLS[type].colors.map((c, i) => {
+    const b = h('button', { className: 'swatch', ariaLabel: `${COLOR_NAMES[type][i]}に変える` });
+    b.style.setProperty('--c', c);
+    b.onclick = () => viewer.recolor(type, c);
+    return b;
+  }));
+}
 
 function renderTools() {
   const { tool } = prefs, set = prefs[tool], def = TOOLS[tool];
@@ -313,6 +406,7 @@ function renderTools() {
   $('finger').ariaPressed = String(prefs.finger);
   $('tools').classList.toggle('eraser', tool === 'eraser');
 
+  if (tool === 'lasso') { renderLasso(); return; }
   const pick = (patch) => () => { Object.assign(set, patch); renderTools(); };
   if (tool === 'eraser') {
     $('colors').replaceChildren(...[[false, '部分'], [true, '線ごと']].map(([whole, label]) => {
@@ -321,7 +415,7 @@ function renderTools() {
       return b;
     }));
   } else {
-    const names = tool === 'pen' ? ['黒', '青', '赤', '緑', '白'] : ['黄', '緑', 'ピンク', '水色', 'オレンジ'];
+    const names = COLOR_NAMES[tool];
     const isCustom = !def.colors.includes(set.color);
     const input = h('input', { type: 'color', value: set.color, ariaLabel: 'ほかの色' });
     // 選んでいる途中に作り直すと色選択が閉じるので、確定したときだけ反映する
@@ -349,7 +443,7 @@ function renderTools() {
 // ---- 操作の登録 ----
 
 for (const b of document.querySelectorAll('[data-tool]')) {
-  b.onclick = () => { prefs.tool = b.dataset.tool; renderTools(); };
+  b.onclick = () => { prefs.tool = b.dataset.tool; viewer.clearSelection(); renderTools(); };
 }
 $('finger').onclick = () => { prefs.finger = !prefs.finger; renderTools(); };
 $('undo').onclick = () => viewer.undo();
@@ -365,6 +459,12 @@ $('page').onclick = async () => {
   const n = parseInt(r.input, 10);
   if (r.value && n) viewer.goTo(n - 1);
 };
+$('backup').onclick = backupMenu;
+$('backup-file').onchange = async () => {
+  const [file] = $('backup-file').files;
+  $('backup-file').value = '';
+  if (file) await restore(file);
+};
 $('import').onclick = () => $('file').click();
 $('file').onchange = async () => {
   const files = [...$('file').files];
@@ -378,8 +478,13 @@ addEventListener('drop', (e) => {
   if (files.length && !current) importFiles(files);
 });
 addEventListener('keydown', (e) => {
-  if (!current || $('dialog').open || !(e.ctrlKey || e.metaKey)) return;
+  if (!current || $('dialog').open) return;
   const k = e.key.toLowerCase();
+  if (viewer.sel && (k === 'delete' || k === 'backspace')) { e.preventDefault(); viewer.removeSelection(); return; }
+  if (k === 'escape') { viewer.clearSelection(); return; }
+  if (!(e.ctrlKey || e.metaKey)) return;
+  if (k === 'c') { viewer.copy(); return; }
+  if (k === 'v' && prefs.tool === 'lasso') { e.preventDefault(); viewer.paste(); return; }
   if (k !== 'z' && k !== 'y') return;
   e.preventDefault();
   if (k === 'y' || e.shiftKey) viewer.redo(); else viewer.undo();

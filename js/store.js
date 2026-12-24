@@ -57,6 +57,13 @@ export const addDoc = (doc, data) => tx(['docs', 'files'], 'readwrite', (t) => {
   t.objectStore('files').put({ id: doc.id, data });
 });
 
+/** バックアップの1件ぶんを、まとめて書き込む（途中で失敗したら何も残らない） */
+export const restoreDoc = (doc, data, ink) => tx(['docs', 'files', 'ink'], 'readwrite', (t) => {
+  t.objectStore('docs').put(doc);
+  t.objectStore('files').put({ id: doc.id, data });
+  for (const [page, strokes] of ink) t.objectStore('ink').put({ doc: doc.id, page, strokes });
+});
+
 export const patchDoc = (id, patch) => tx(['docs'], 'readwrite', (t) => {
   const s = t.objectStore('docs');
   const r = s.get(id);

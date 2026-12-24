@@ -158,3 +158,72 @@ function cut(s, x0, y0, x1, y1, r) {
 }
 
 export const round = (v) => Math.round(v * 100) / 100;
+
+// ---- 投げ縄選択 ----
+
+function inside(poly, x, y) {
+  let hit = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ax, ay] = poly[i], [bx, by] = poly[j];
+    if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) hit = !hit;
+  }
+  return hit;
+}
+
+/** 囲みの中に長さの半分以上が入っているストロークを返す。 */
+export function pickInside(strokes, poly) {
+  return strokes.filter(({ p }) => {
+    let n = 0, hit = 0;
+    const test = (x, y) => { n++; if (inside(poly, x, y)) hit++; };
+    test(p[0], p[1]);
+    for (let i = 0; i + 3 < p.length; i += 3) {
+      const dx = p[i + 3] - p[i], dy = p[i + 4] - p[i + 1];
+      const k = Math.ceil(Math.hypot(dx, dy) / 4) || 1;
+      for (let j = 1; j <= k; j++) test(p[i] + dx * j / k, p[i + 1] + dy * j / k);
+    }
+    return hit * 2 >= n;
+  });
+}
+
+/** その点にある、いちばん上のストローク */
+export const pickAt = (strokes, x, y, r) => strokes.findLast((s) => touches(s.p, x, y, x, y, r));
+
+/** (ox, oy) を中心に k 倍してから (dx, dy) 動かした新しいストローク */
+export function transform(s, { k = 1, ox = 0, oy = 0, dx = 0, dy = 0 }) {
+  const p = s.p.slice();
+  for (let i = 0; i < p.length; i += 3) {
+    p[i] = round(ox + (p[i] - ox) * k + dx);
+    p[i + 1] = round(oy + (p[i + 1] - oy) * k + dy);
+    p[i + 2] = Math.max(0.05, round(p[i + 2] * k));
+  }
+  return { ...s, p };
+}
+
+export function bounds(strokes) {
+  return strokes.map(bbox).reduce((a, b) =>
+    [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
+}
+
+// ---- 直線の補正 ----
+
+/** ほぼまっすぐな線かどうか（文字を書いて止まっただけのときは補正しない） */
+export function isStraight(p, minLength) {
+  const e = p.length - 3;
+  const len = Math.hypot(p[e] - p[0], p[e + 1] - p[1]);
+  if (len < minLength) return false;
+  let path = 0, off = 0;
+  for (let i = 3; i <= e; i += 3) {
+    path += Math.hypot(p[i] - p[i - 3], p[i + 1] - p[i - 2]);
+    off = Math.max(off, distToSeg(p[i], p[i + 1], p[0], p[1], p[e], p[e + 1]));
+  }
+  return off <= len * 0.12 && path <= len * 1.3;
+}
+
+/** 始点から (x, y) への直線。水平・垂直に近ければぴったり合わせる */
+export function straight(s, x, y, w) {
+  const [x0, y0] = s.p;
+  const dx = Math.abs(x - x0), dy = Math.abs(y - y0);
+  if (dy < dx * 0.05) y = y0;
+  else if (dx < dy * 0.05) x = x0;
+  return { t: s.t, c: s.c, p: [x0, y0, w, round(x), round(y), w] };
+}

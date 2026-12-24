@@ -1,22 +1,26 @@
 // PDFの表示と、ペン・指の操作。
 // ペン（とマウス）は書く、指1本はスクロール、指2本は拡大縮小。
-import { bbox, drawStroke, drawTail, erase, round } from './ink.js';
+import {
+  bbox, bounds, drawStroke, drawTail, erase, isStraight, pickAt, pickInside, round, straight, transform,
+} from './ink.js';
 
 const GAP = 14;
 const MAX_PIXELS = 10e6;   // 1枚のcanvasの上限（iPadのメモリ制限対策）
 const MAX_ZOOM = 8;
+const HOLD_MS = 500;       // 線の終わりでこの時間止まると直線にする
 const PALM_MS = 400;       // ペンを離した直後の手のひらを無視する時間
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 export class Viewer {
-  /** on: { change(page, strokes), history(), page(i), zoom(z) } */
+  /** on: { change(page, strokes), history(), page(i), zoom(z), select() } */
   constructor(scroller, on) {
     this.el = scroller;
     this.wasFit = true;
     this.on = on;
     this.content = scroller.querySelector('.pages');
     this.cursor = scroller.querySelector('.eraser-cursor');
+    this.clip = null; // コピーした書き込み。別のPDFにも貼れるよう、閉じても残す
     this.tool = { type: 'pen', color: '#000000', size: 2 };
     this.fingerDraw = false;
     this.touches = new Map();
@@ -34,7 +38,9 @@ export class Viewer {
     this.redoStack = [];
     this.z = 1;
     this.page = -1;
+    clearTimeout(this.stroke?.hold);
     this.stroke = null;
+    this.sel = null; // { page, strokes }
     this.gesture = null;
     this.touches.clear();
   }
@@ -97,6 +103,7 @@ export class Viewer {
     s.top = `${this.tops[v.i]}px`;
     s.width = `${w * this.z}px`;
     s.height = `${h * this.z}px`;
+    if (this.sel?.page === v.i) this.#drawSelection();
   }
 
   #pageAtY(y) {
@@ -168,8 +175,8 @@ export class Viewer {
     el.className = 'page';
     const v = { i, el, pdf: null, base: null, pen: null, hl: null, inkRect: null, inkScale: 0 };
     this.views.set(i, v);
-    this.#place(v);
     this.content.append(el);
+    this.#place(v);
   }
 
   #unmount(v) {
@@ -356,6 +363,7 @@ export class Viewer {
     const h = from.pop();
     if (!h) return;
     to.push(h);
+    this.clearSelection();
     this.ink.set(h.page, h[key]);
     const v = this.views.get(h.page);
     if (v) this.#drawInk(v);
@@ -370,10 +378,15 @@ export class Viewer {
   #beginStroke(e, forceErase) {
     this.#stopFling();
     const box = this.el.getBoundingClientRect();
-    const a = this.#anchor(e.clientX - box.left, e.clientY - box.top);
+    let a = this.#anchor(e.clientX - box.left, e.clientY - box.top);
+    const grab = !forceErase && this.tool.type === 'lasso' && this.#grab(a, e.pointerType === 'mouse' ? 10 : 22);
+    if (grab) a = grab.a;
     const { w, h } = this.sizes[a.i];
     const v = this.views.get(a.i);
-    if (!v || a.x < 0 || a.y < 0 || a.x > w || a.y > h) return false;
+    if (!v || !grab && ( a.x < 0 || a.y < 0 || a.x > w || a.y > h)) {
+      this.clearSelection();
+      return false;
+    }
     this.#ensureInk(v);
     const t = this.tool;
     const st = {
@@ -382,6 +395,11 @@ export class Viewer {
       before: this.ink.get(a.i) ?? [],
     };
     this.stroke = st;
+    if (!forceErase && t.type === 'lasso') {
+      this.#beginLasso(st, a, grab);
+      return true;
+    }
+    this.clearSelection();
     if (forceErase || t.type === 'eraser') {
       st.erase = true;
       st.now = st.before;
@@ -412,6 +430,215 @@ export class Viewer {
     }
     p.push(x, y, Math.round(w * 20) / 20 || 0.05);
     drawTail(st.ctx, st.s);
+    this.#watchHold(e);
+  }
+
+  // ---- 直線の補正：ペンを止めたら直線にし、そのまま動かせば終点を調整できる ----
+
+  #watchHold(e) {
+    const st = this.stroke;
+    if (st.hx !== undefined && Math.hypot(e.clientX - st.hx, e.clientY - st.hy) < 4) return;
+    st.hx = e.clientX; st.hy = e.clientY;
+    clearTimeout(st.hold);
+    st.hold = setTimeout(() => {
+      const p = st.s.p, n = p.length;
+      if (this.stroke !== st || !isStraight(p, 40 / this.z)) return;
+      let w = 0;
+      for (let i = 2; i < n; i += 3) w += p[i];
+      st.line = Math.round(w / (n / 3) * 20) / 20;
+      this.#lineTo(p[n - 3], p[n - 2]);
+    }, HOLD_MS);
+  }
+
+  #lineTo(x, y) {
+    const st = this.stroke;
+    st.s = straight(st.s, x, y, st.line);
+    this.#preview(() => [...st.before, st.s]);
+  }
+
+  /** 操作中の見た目を、画面の更新1回につき1度だけ描く */
+  #preview(strokes) {
+    const st = this.stroke;
+    st.frame ??= requestAnimationFrame(() => { st.frame = undefined; this.#drawInk(st.v, strokes()); });
+  }
+
+  // ---- 投げ縄選択 ----
+
+  /** 選択範囲の角か内側をつかんだか。範囲がページの外にはみ出していてもつかめる */
+  #grab({ i, x, y }, slop) {
+    const page = this.sel?.page;
+    if (page === undefined || !this.views.has(page)) return null;
+    // 選択があるページの座標に直す
+    x += (this.#left(i) - this.#left(page)) / this.z;
+    y += (this.tops[i] - this.tops[page]) / this.z;
+    const a = { i: page, x, y };
+    const [x0, y0, x1, y1] = this.#selBox();
+    const corner = [[x0, y0, x1, y1], [x1, y0, x0, y1], [x0, y1, x1, y0], [x1, y1, x0, y0]]
+      .find(([cx, cy]) => Math.hypot(x - cx, y - cy) * this.z <= slop);
+    if (corner) return { a, corner };
+    return x >= x0 && x <= x1 && y >= y0 && y <= y1 ? { a } : null;
+  }
+
+  #beginLasso(st, a, grab) {
+    st.x = a.x; st.y = a.y;
+    if (!grab) {
+      this.clearSelection();
+      st.lasso = 'draw';
+      st.path = [[a.x, a.y]];
+      return;
+    }
+    st.from = this.sel.strokes;
+    st.lasso = grab.corner ? 'scale' : 'move';
+    if (grab.corner) [st.cx, st.cy, st.ox0, st.oy0] = grab.corner;
+  }
+
+  #moveLasso(e) {
+    const st = this.stroke;
+    const x = (e.clientX - st.ox) / this.z, y = (e.clientY - st.oy) / this.z;
+    if (st.lasso === 'draw') {
+      st.path.push([x, y]);
+      this.#overlay(st.v).innerHTML =
+        `<polygon class="lasso" points="${st.path.map(([a, b]) => `${round(a)},${round(b)}`).join(' ')}"/>`;
+      return;
+    }
+    const { w, h } = this.sizes[st.v.i];
+    const b = bounds(st.from);
+    if (st.lasso === 'move') {
+      // 見失わないよう、選択範囲の中心はページの中に留める
+      const mx = (b[0] + b[2]) / 2, my = (b[1] + b[3]) / 2;
+      st.t = { dx: clamp(mx + x - st.x, 0, w) - mx, dy: clamp(my + y - st.y, 0, h) - my };
+    } else {
+      // 反対側の角を固定し、縦横比を保って拡大縮小する
+      const ux = st.cx - st.ox0, uy = st.cy - st.oy0;
+      const k = ((x - st.x + ux) * ux + (y - st.y + uy) * uy) / (ux * ux + uy * uy);
+      st.t = { k: clamp(k, 0.1, 10), ox: st.ox0, oy: st.oy0 };
+    }
+    this.#preview(() => {
+      this.sel.strokes = st.from.map((s) => transform(s, st.t));
+      this.#drawSelection();
+      return this.#swap(st.before, st.from, this.sel.strokes);
+    });
+  }
+
+  #swap(all, from, to) {
+    const m = new Map(from.map((s, i) => [s, to[i]]));
+    return all.map((s) => m.get(s) ?? s);
+  }
+
+  #endLasso(st, keep) {
+    if (st.lasso === 'draw') {
+      this.#overlay(st.v).remove();
+      if (!keep) return;
+      const b = st.path.reduce((q, [x, y]) => [Math.min(q[0], x), Math.min(q[1], y), Math.max(q[2], x), Math.max(q[3], y)],
+        [Infinity, Infinity, -Infinity, -Infinity]);
+      if (Math.max(b[2] - b[0], b[3] - b[1]) * this.z < 8) {
+        const s = pickAt(st.before, st.x, st.y, 8 / this.z); // 軽くタップしたときは、その線だけ選ぶ
+        this.#select(st.v.i, s ? [s] : []);
+      } else this.#select(st.v.i, pickInside(st.before, st.path));
+      return;
+    }
+    if (!st.t) return;
+    if (!keep) {
+      this.sel.strokes = st.from;
+      this.#drawInk(st.v);
+      this.#drawSelection();
+      return;
+    }
+    this.sel.strokes = st.from.map((s) => transform(s, st.t));
+    this.#commit(st.v.i, st.before, this.#swap(st.before, st.from, this.sel.strokes));
+    this.#drawInk(st.v);
+    this.#drawSelection();
+  }
+
+  #overlay(v) {
+    let o = v.el.querySelector('.select');
+    if (!o) {
+      o = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      o.setAttribute('class', 'select');
+      const { w, h } = this.sizes[v.i];
+      o.setAttribute('viewBox', `0 0 ${w} ${h}`);
+      v.el.append(o);
+    }
+    return o;
+  }
+
+  #selBox() {
+    const b = bounds(this.sel.strokes), m = 6 / this.z;
+    return [b[0] - m, b[1] - m, b[2] + m, b[3] + m];
+  }
+
+  #drawSelection() {
+    const v = this.views.get(this.sel?.page);
+    if (!v) return;
+    const [x0, y0, x1, y1] = this.#selBox();
+    this.#overlay(v).innerHTML = `<rect class="lasso" x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}"/>` +
+      [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${6 / this.z}"/>`).join('');
+  }
+
+  #select(page, strokes) {
+    this.clearSelection();
+    if (!strokes.length) return;
+    this.sel = { page, strokes };
+    this.#drawSelection();
+    this.on.select();
+  }
+
+  clearSelection() {
+    if (!this.sel) return;
+    this.views.get(this.sel.page)?.el.querySelector('.select')?.remove();
+    this.sel = null;
+    this.on.select();
+  }
+
+  /** 選択範囲を書き換える。map が null を返した線は消える */
+  #editSelection(map) {
+    if (!this.sel || this.stroke) return;
+    const { page, strokes } = this.sel;
+    const before = this.ink.get(page);
+    const next = new Map(strokes.map((s) => [s, map(s)]));
+    this.#apply(page, before, before.flatMap((s) => (next.has(s) ? next.get(s) ?? [] : [s])));
+    this.#select(page, [...next.values()].filter(Boolean));
+  }
+
+  #apply(page, before, after) {
+    this.#commit(page, before, after);
+    const v = this.views.get(page);
+    if (v) this.#drawInk(v);
+  }
+
+  removeSelection() { this.#editSelection(() => null); }
+
+  /** 蛍光ペンとペンでは使う色が違うので、同じ種類の線だけ色を変える */
+  recolor(type, c) { this.#editSelection((s) => (s.t === type ? { ...s, c } : s)); }
+
+  copy() {
+    if (!this.sel) return;
+    this.clip = { strokes: this.sel.strokes };
+    this.on.select();
+  }
+
+  duplicate() {
+    if (this.sel && !this.stroke) this.#insert(this.sel.page, this.sel.strokes, { dx: 16, dy: 16 });
+  }
+
+  /** 見えているページの、画面の中央あたりに貼る */
+  paste() {
+    if (!this.clip || !this.pdf || this.stroke) return;
+    const i = this.page, { w, h } = this.sizes[i];
+    const x = (this.el.scrollLeft + this.viewW / 2 - this.#left(i)) / this.z;
+    const top = Math.max(0, (this.el.scrollTop - this.tops[i]) / this.z);
+    const bottom = Math.min(h, (this.el.scrollTop + this.viewH - this.tops[i]) / this.z);
+    const b = bounds(this.clip.strokes);
+    this.#insert(i, this.clip.strokes, {
+      dx: clamp(x, 0, w) - (b[0] + b[2]) / 2, dy: (top + bottom) / 2 - (b[1] + b[3]) / 2,
+    });
+  }
+
+  #insert(page, strokes, t) {
+    const added = strokes.map((s) => transform(s, t));
+    const before = this.ink.get(page) ?? [];
+    this.#apply(page, before, [...before, ...added]);
+    this.#select(page, added);
   }
 
   #eraseTo(e) {
@@ -423,11 +650,14 @@ export class Viewer {
       `translate(${e.clientX - st.box.left + this.el.scrollLeft}px, ${e.clientY - st.box.top + this.el.scrollTop}px) translate(-50%, -50%)`;
     if (next === st.now) return;
     st.now = next;
-    st.frame ??= requestAnimationFrame(() => { st.frame = undefined; this.#drawInk(st.v, st.now); });
+    this.#preview(() => st.now);
   }
 
   #moveStroke(e) {
-    if (this.stroke.erase) { this.#eraseTo(e); return; }
+    const st = this.stroke;
+    if (st.erase) { this.#eraseTo(e); return; }
+    if (st.lasso) { this.#moveLasso(e); return; }
+    if (st.line) { this.#lineTo((e.clientX - st.ox) / this.z, (e.clientY - st.oy) / this.z); return; }
     const list = e.getCoalescedEvents?.() ?? [];
     for (const c of list.length ? list : [e]) this.#addPoint(c);
   }
@@ -438,12 +668,15 @@ export class Viewer {
     this.stroke = null;
     this.cursor.hidden = true;
     if (st.pen) this.lastPen = performance.now();
+    clearTimeout(st.hold);
     if (st.frame) cancelAnimationFrame(st.frame);
-    const after = st.erase ? st.now : [...st.before, st.s];
-    if (keep && after !== st.before) {
+    const after = st.lasso ? null : st.erase ? st.now : [...st.before, st.s];
+    if (st.lasso) {
+      this.#endLasso(st, keep);
+    } else if (keep && after !== st.before) {
       this.#commit(st.v.i, st.before, after);
       // 重なり順と線の継ぎ目を、保存した内容どおりに整える
-      if (st.erase) this.#drawInk(st.v);
+      if (st.erase || st.line) this.#drawInk(st.v);
     } else {
       this.#drawInk(st.v);
     }
