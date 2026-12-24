@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>PDFノート</title>
+<meta name="theme-color" content="#ffffff">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PDFノート">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5L4 9l4 4M4 9h10a5.5 5.5 0 010 11h-3"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="M16 5l4 4-4 4M20 9H10a5.5 5.5 0 000 11h3"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1.2-5L16 4.200l3.800 3.800L9 18.800zM13.500 6.700l3.800 3.800"/></symbol>
+  <symbol id="i-hl" viewBox="0 0 24 24"><path d="M9 14l-3 3 1 2H4M9 14l3.500 3.500L20 9l-4.500-4.500zM12.500 17.500L10 19H7M4 22h16"/></symbol>
+  <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M9 20l-5.500-5.500L14 4l6.500 6.500L11 20zM8.500 9.500L15 16M9 20h11"/></symbol>
+  <symbol id="i-finger" viewBox="0 0 24 24"><path d="M9 13V5a1.700 1.700 0 013.400 0v6l5 1.200a2 2 0 011.500 2.300L18 21h-7l-5-6a1.600 1.600 0 012.300-2.200z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+</svg>
+
+<main id="library">
+  <header>
+    <h1>PDFノート</h1>
+    <button id="import" class="primary"><svg><use href="#i-plus"/></svg>PDFを追加</button>
+  </header>
+  <div id="docs"></div>
+  <div id="empty" hidden>
+    <p>PDFを追加すると、Apple Pencilで書き込めます。</p>
+    <p class="sub">PDFと書き込みは、この端末の中だけに保存されます。</p>
+  </div>
+</main>
+
+<section id="editor" hidden>
+  <div id="bar">
+    <div class="group">
+      <button id="back" class="icon" aria-label="一覧に戻る"><svg><use href="#i-back"/></svg></button>
+      <span id="name"></span>
+    </div>
+    <div class="group end">
+      <button id="page" class="text" aria-label="ページを指定して移動"></button>
+      <button id="zoom" class="text" aria-label="画面の幅に合わせる"></button>
+      <button id="undo" class="icon" aria-label="元に戻す"><svg><use href="#i-undo"/></svg></button>
+      <button id="redo" class="icon" aria-label="やり直す"><svg><use href="#i-redo"/></svg></button>
+      <button id="export" class="icon" aria-label="書き込み入りPDFを書き出す"><svg><use href="#i-share"/></svg></button>
+    </div>
+  </div>
+  <div id="tools">
+    <div class="group" role="group" aria-label="道具">
+      <button class="tool" data-tool="pen" aria-label="ペン"><svg><use href="#i-pen"/></svg>ペン</button>
+      <button class="tool" data-tool="hl" aria-label="蛍光ペン"><svg><use href="#i-hl"/></svg>蛍光ペン</button>
+      <button class="tool" data-tool="eraser" aria-label="消しゴム"><svg><use href="#i-eraser"/></svg>消しゴム</button>
+    </div>
+    <div class="group" id="colors" role="group" aria-label="色"></div>
+    <div class="group" id="sizes" role="group" aria-label="太さ"></div>
+    <div class="group end">
+      <button id="finger" class="tool" aria-label="指で書く"><svg><use href="#i-finger"/></svg>指で書く</button>
+    </div>
+  </div>
+  <div id="scroller">
+    <div class="pages"></div>
+    <div class="eraser-cursor" hidden></div>
+  </div>
+</section>
+
+<input id="file" type="file" accept="application/pdf,.pdf" multiple hidden>
+<dialog id="dialog"><form method="dialog"></form></dialog>
+<div id="busy" role="status" hidden></div>
+<div id="toast" role="alert" hidden></div>
+</body>
+</html>
