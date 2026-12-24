@@ -13,6 +13,7 @@ iPadのSafariで動く、PDF手書きアプリ。PDFと書き込みは端末の�
 | `js/app.js` | 一覧、ツールバー、保存のタイミング |
 | `js/viewer.js` | ページ表示、ペンと指の操作、元に戻す |
 | `js/ink.js` | 線の描画と消しゴムの計算 |
+| `js/paper.js` | ページの並び、白紙・罫線・方眼の用紙 |
 | `js/store.js` | 端末内への保存 |
 | `js/export.js` | 書き込み入りPDFの作成 |
 | `js/backup.js` | 全データのバックアップと復元 |

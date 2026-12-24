@@ -27,6 +27,7 @@
   <symbol id="i-lasso" viewBox="0 0 24 24"><path d="M8 16.500C5 15.500 3 13.400 3 11c0-3.900 4-7 9-7s9 3.100 9 7-4 7-9 7c-1 0-2-.1-2.900-.4" stroke-dasharray="3.500 3"/><path d="M8 15.500a1.800 1.800 0 100 3.600 1.800 1.800 0 000-3.600zM7.500 19c0 1.500-1 2.500-2.500 3"/></symbol>
   <symbol id="i-finger" viewBox="0 0 24 24"><path d="M9 13V5a1.700 1.700 0 013.400 0v6l5 1.200a2 2 0 011.500 2.300L18 21h-7l-5-6a1.600 1.600 0 012.300-2.200z"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
+  <symbol id="i-addpage" viewBox="0 0 24 24"><path d="M19 11V8l-5-5H5v18h7M14 3v5h5M18 15v6M15 18h6"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 </svg>
 
@@ -34,6 +35,7 @@
   <header>
     <h1>PDFノート</h1>
     <span class="head-actions"><button id="backup" class="plain">バックアップ</button>
+    <button id="new-note" class="plain">ノートを作る</button>
     <button id="import" class="primary"><svg><use href="#i-plus"/></svg>PDFを追加</button></span>
   </header>
   <div id="docs"></div>
@@ -54,6 +56,7 @@
       <button id="zoom" class="text" aria-label="画面の幅に合わせる"></button>
       <button id="undo" class="icon" aria-label="元に戻す"><svg><use href="#i-undo"/></svg></button>
       <button id="redo" class="icon" aria-label="やり直す"><svg><use href="#i-redo"/></svg></button>
+      <button id="add-page" class="icon" aria-label="ページを追加"><svg><use href="#i-addpage"/></svg></button>
       <button id="export" class="icon" aria-label="書き込み入りPDFを書き出す"><svg><use href="#i-share"/></svg></button>
     </div>
   </div>

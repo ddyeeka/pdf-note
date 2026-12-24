@@ -1,4 +1,5 @@
 import * as pdfjs from '../vendor/pdfjs/pdf.min.mjs';
+import { A4, drawPaper, newPage, PAPERS, readLayout, writeLayout } from './paper.js';
 import * as store from './store.js';
 import { BackupError, makeBackup, restoreBackup } from './backup.js';
 import { drawStroke } from './ink.js';
@@ -79,14 +80,16 @@ async function loadPdf(data) {
   return task.promise;
 }
 
-async function thumbnail(pdf, strokes = []) {
-  const page = await pdf.getPage(1);
-  const { width, height } = page.getViewport({ scale: 1 });
-  const scale = 360 / Math.max(width, height);
-  const canvas = h('canvas', { width: Math.round(width * scale), height: Math.round(height * scale) });
-  await page.render({ canvas, viewport: page.getViewport({ scale }) }).promise;
+async function thumbnail(pdf, page, strokes = []) {
+  const scale = 360 / Math.max(page.w, page.h);
+  const canvas = h('canvas', { width: Math.round(page.w * scale), height: Math.round(page.h * scale) });
+  if (!page.paper) {
+    const src = await pdf.getPage(page.src + 1);
+    await src.render({ canvas, viewport: src.getViewport({ scale }) }).promise;
+  }
   const ctx = canvas.getContext('2d');
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  if (page.paper) drawPaper(ctx, page);
   ctx.globalCompositeOperation = 'multiply';
   for (const s of strokes) if (s.t === 'hl') drawStroke(ctx, s);
   ctx.globalCompositeOperation = 'source-over';
@@ -144,7 +147,7 @@ async function importFiles(files) {
       const now = Date.now();
       const doc = {
         id: newId(), name: file.name.replace(/\.pdf$/i, ''), created: now, updated: now,
-        pages: pdf.numPages, thumb: await thumbnail(pdf),
+        pages: pdf.numPages, thumb: await thumbnail(pdf, (await readLayout(undefined, pdf))[0]),
       };
       await store.addDoc(doc, data);
       added.push(doc);
@@ -163,6 +166,29 @@ async function importFiles(files) {
   if (added.length === 1 && files.length === 1) await openDoc(added[0]);
 }
 
+const paperButtons = () => Object.entries(PAPERS).map(([value, label]) => ({ label, value, kind: 'choice' }));
+
+async function newNote() {
+  const r = await ask({ title: 'ノートを作る', text: '名前を入れて、用紙を選んでください。', input: `ノート ${dateText(Date.now())}`,
+    buttons: [CANCEL, ...paperButtons()] });
+  if (!r.value) return;
+  try {
+    const { blankPdf } = await import('./export.js');
+    const page = newPage(r.value, A4), now = Date.now();
+    const doc = {
+      id: newId(), name: r.input.trim() || 'ノート', created: now, updated: now,
+      pages: 1, thumb: await thumbnail(null, page), layout: writeLayout([page]),
+    };
+    await store.addDoc(doc, await blankPdf());
+    navigator.storage?.persist?.().catch(() => {});
+    await showLibrary();
+    await openDoc(doc);
+  } catch (e) {
+    console.error(e);
+    toast('ノートを作れませんでした。端末の空き容量を確認してください。');
+  }
+}
+
 // ---- 編集画面 ----
 
 let current = null; // { doc, pdf, dirty: Map(page → strokes), edited }
@@ -178,7 +204,13 @@ const viewer = new Viewer($('scroller'), {
     $('undo').disabled = !viewer.undoStack.length;
     $('redo').disabled = !viewer.redoStack.length;
   },
-  page(i) { $('page').textContent = `${i + 1} / ${current.doc.pages}`; },
+  page(i) { $('page').textContent = `${i + 1} / ${viewer.pages.length}`; },
+  layout(pages) {
+    current.layout = pages;
+    current.edited = true;
+    clearTimeout(current.timer);
+    current.timer = setTimeout(save, 400);
+  },
   select() { renderTools(); },
   zoom(z) { $('zoom').textContent = `${Math.round(z / viewer.fitZoom() * 100)}%`; },
 });
@@ -196,7 +228,7 @@ async function openDoc(doc) {
     $('name').textContent = doc.name;
     $('library').hidden = true;
     $('editor').hidden = false;
-    await viewer.open(pdf, ink, doc.view);
+    await viewer.open(pdf, await readLayout(doc.layout, pdf), ink, doc.view);
     renderTools();
   } catch (e) {
     console.error(e);
@@ -216,11 +248,16 @@ async function save() {
   const c = current;
   if (!c) return true;
   clearTimeout(c.timer);
-  const items = [...c.dirty];
+  const items = [...c.dirty], layout = c.layout;
   c.dirty.clear();
+  c.layout = null;
   const results = await Promise.allSettled([
     ...items.map(([page, strokes]) => store.saveInk(c.doc.id, page, strokes)),
-    store.patchDoc(c.doc.id, { view: viewer.viewState(), ...(items.length && { updated: Date.now() }) }),
+    store.patchDoc(c.doc.id, {
+      view: viewer.viewState(),
+      ...((items.length || layout) && { updated: Date.now() }),
+      ...(layout && { layout: writeLayout(layout), pages: layout.length }),
+    }),
   ]);
   let ok = true;
   items.forEach(([page, strokes], i) => {
@@ -229,6 +266,11 @@ async function save() {
     console.error(results[i].reason);
     if (!c.dirty.has(page)) c.dirty.set(page, strokes);
   });
+  if (layout && results.at(-1).status === 'rejected') {
+    ok = false;
+    console.error(results.at(-1).reason);
+    c.layout ??= layout;
+  }
   if (!ok) {
     toast('書き込みを保存できませんでした。端末の空き容量を確認してください。自動でもう一度試します。');
     c.timer = setTimeout(save, 5000);
@@ -243,7 +285,10 @@ async function closeDoc() {
   if (!await save()) { c.closing = false; return; }
   if (c.edited) {
     try {
-      await store.patchDoc(c.doc.id, { thumb: await thumbnail(c.pdf, viewer.ink.get(0)) });
+      await store.patchDoc(c.doc.id, { thumb: await thumbnail(c.pdf, viewer.pages[0], viewer.ink.get(viewer.pages[0].key)) });
+      // 閉じると元に戻せなくなるので、削除したページの書き込みをここで片付ける
+      const keys = new Set(viewer.pages.map((p) => p.key));
+      await store.deleteInk(c.doc.id, [...viewer.ink.keys()].filter((k) => !keys.has(k)));
     } catch (e) { console.error(e); }
   }
   viewer.close();
@@ -260,7 +305,7 @@ async function exportPdf() {
   let file, flattened;
   try {
     const [{ buildPdf }, data] = await Promise.all([import('./export.js'), store.getFile(c.doc.id)]);
-    const r = await buildPdf(data, c.pdf, viewer.ink, (i, n) => busy(`PDFを作っています… ${i} / ${n}ページ`));
+    const r = await buildPdf(data, c.pdf, viewer.pages, viewer.ink, (i, n) => busy(`PDFを作っています… ${i} / ${n}ページ`));
     flattened = r.flattened;
     file = new File([r.bytes], `${c.doc.name.replace(/[\\/:*?"<>|]/g, '_')}_書き込み.pdf`, { type: 'application/pdf' });
   } catch (e) {
@@ -453,12 +498,23 @@ $('export').onclick = exportPdf;
 $('zoom').onclick = () => viewer.setZoom(viewer.fitZoom());
 $('page').onclick = async () => {
   const r = await ask({
-    title: 'ページへ移動', text: `1〜${current.doc.pages} の番号を入力してください。`, input: String(viewer.page + 1), type: 'number',
+    title: 'ページへ移動', text: `1〜${viewer.pages.length} の番号を入力してください。`, input: String(viewer.page + 1), type: 'number',
     buttons: [CANCEL, { label: '移動', value: 'ok', kind: 'primary' }],
   });
   const n = parseInt(r.input, 10);
   if (r.value && n) viewer.goTo(n - 1);
 };
+$('add-page').onclick = async () => {
+  const i = viewer.page, here = viewer.pages[i];
+  const removable = here.paper && viewer.pages.length > 1;
+  const r = await ask({
+    title: 'ページを追加', text: `${i + 1}ページ目のすぐ後ろに、同じ大きさのページを足します。`,
+    buttons: [...(removable ? [{ label: `${i + 1}ページ目を削除`, value: 'remove', kind: 'danger' }] : []), CANCEL, ...paperButtons()],
+  });
+  if (r.value === 'remove') viewer.removePage(i);
+  else if (r.value) viewer.insertPage(i + 1, newPage(r.value, here, [...viewer.pages.map((p) => p.key), ...viewer.ink.keys()]));
+};
+$('new-note').onclick = newNote;
 $('backup').onclick = backupMenu;
 $('backup-file').onchange = async () => {
   const [file] = $('backup-file').files;

@@ -1,5 +1,6 @@
 // PDFの表示と、ペン・指の操作。
 // ペン（とマウス）は書く、指1本はスクロール、指2本は拡大縮小。
+import { drawPaper } from './paper.js';
 import {
   bbox, bounds, drawStroke, drawTail, erase, isStraight, pickAt, pickInside, round, straight, transform,
 } from './ink.js';
@@ -13,7 +14,7 @@ const PALM_MS = 400;       // ペンを離した直後の手のひらを無視�
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 export class Viewer {
-  /** on: { change(page, strokes), history(), page(i), zoom(z), select() } */
+  /** on: { change(page, strokes), history(), page(i), zoom(z), select(), layout(pages) } */
   constructor(scroller, on) {
     this.el = scroller;
     this.wasFit = true;
@@ -31,7 +32,7 @@ export class Viewer {
 
   #reset() {
     this.pdf = null;
-    this.sizes = [];
+    this.pages = [];
     this.tops = [];
     this.ink = new Map();
     this.undoStack = [];
@@ -45,19 +46,16 @@ export class Viewer {
     this.touches.clear();
   }
 
-  async open(pdf, ink, view) {
+  /** pages は paper.js の readLayout が返す並び。ink は key → ストローク */
+  async open(pdf, pages, ink, view) {
     this.close();
-    const sizes = await Promise.all(Array.from({ length: pdf.numPages }, async (_, i) => {
-      const { width, height } = (await pdf.getPage(i + 1)).getViewport({ scale: 1 });
-      return { w: width, h: height };
-    }));
     this.pdf = pdf;
-    this.sizes = sizes;
-    this.maxW = Math.max(...sizes.map((s) => s.w));
+    this.pages = pages;
+    this.maxW = Math.max(...pages.map((p) => p.w));
     this.ink = ink;
     this.z = view?.fit === false ? clamp(view.z, 0.1, MAX_ZOOM) : this.fitZoom();
     this.#layout();
-    if (view) this.#scrollTo({ i: clamp(view.page, 0, sizes.length - 1), x: view.x, y: view.y }, 0, 0);
+    if (view) this.#scrollTo({ i: clamp(view.page, 0, pages.length - 1), x: view.x, y: view.y }, 0, 0);
     else { this.el.scrollTop = 0; this.el.scrollLeft = (this.contentW - this.viewW) / 2; }
     this.wasFit = this.isFit();
     this.update();
@@ -87,17 +85,17 @@ export class Viewer {
 
   #layout() {
     let y = GAP;
-    this.tops = this.sizes.map(({ h }) => { const t = y; y += h * this.z + GAP; return t; });
+    this.tops = this.pages.map(({ h }) => { const t = y; y += h * this.z + GAP; return t; });
     this.contentW = Math.max(this.viewW, this.maxW * this.z + GAP * 2);
     this.content.style.width = `${this.contentW}px`;
     this.content.style.height = `${y}px`;
     for (const v of this.views.values()) this.#place(v);
   }
 
-  #left(i) { return (this.contentW - this.sizes[i].w * this.z) / 2; }
+  #left(i) { return (this.contentW - this.pages[i].w * this.z) / 2; }
 
   #place(v) {
-    const { w, h } = this.sizes[v.i];
+    const { w, h } = this.pages[v.i];
     const s = v.el.style;
     s.left = `${this.#left(v.i)}px`;
     s.top = `${this.tops[v.i]}px`;
@@ -139,7 +137,7 @@ export class Viewer {
   goTo(i) {
     if (!this.pdf) return;
     this.#stopFling();
-    this.el.scrollTop = this.tops[clamp(i, 0, this.sizes.length - 1)] - GAP;
+    this.el.scrollTop = this.tops[clamp(i, 0, this.pages.length - 1)] - GAP;
     this.update();
   }
 
@@ -201,7 +199,7 @@ export class Viewer {
 
   /** このページをどの範囲・どの解像度で描くべきか。画面に入っていなければ part は null */
   #want(v) {
-    const { w, h } = this.sizes[v.i];
+    const { w, h } = this.pages[v.i];
     const scale = this.z * Math.min(window.devicePixelRatio || 1, 3);
     if (w * h * scale * scale <= MAX_PIXELS) return { rect: [0, 0, w, h], scale, full: true };
     const l = (this.el.scrollLeft - this.#left(v.i)) / this.z;
@@ -223,7 +221,7 @@ export class Viewer {
   }
 
   #canvas(v, cls, rect, scale) {
-    const { w, h } = this.sizes[v.i];
+    const { w, h } = this.pages[v.i];
     const c = document.createElement('canvas');
     c.className = cls;
     this.#fitCanvas(c, rect, scale, w, h);
@@ -245,7 +243,7 @@ export class Viewer {
     if (!want.rect || Viewer.#covers(v.inkRect, v.inkScale, want)) return;
     v.inkRect = want.rect;
     v.inkScale = want.scale;
-    const { w, h } = this.sizes[v.i];
+    const { w, h } = this.pages[v.i];
     for (const k of ['pen', 'hl']) if (v[k]) this.#fitCanvas(v[k], want.rect, want.scale, w, h);
     this.#drawInk(v);
   }
@@ -260,7 +258,7 @@ export class Viewer {
     return ctx;
   }
 
-  #drawInk(v, strokes = this.ink.get(v.i) ?? []) {
+  #drawInk(v, strokes = this.#inkOf(v.i)) {
     const r = v.inkRect;
     if (!r) return;
     for (const k of ['pen', 'hl']) {
@@ -300,7 +298,7 @@ export class Viewer {
         const p = v.pdf;
         if (p?.full) { v.base = p; v.pdf = null; }
         else {
-          const { w, h } = this.sizes[v.i];
+          const { w, h } = this.pages[v.i];
           return { v, slot: 'base', rect: [0, 0, w, h], scale: Math.sqrt(1.5e6 / (w * h)), full: true };
         }
       }
@@ -309,22 +307,31 @@ export class Viewer {
     return null;
   }
 
+  #inkOf(i) { return this.ink.get(this.pages[i].key) ?? []; }
+
   async #renderPdf({ v, slot, rect, scale, full }) {
     const pdf = this.pdf;
     const canvas = this.#canvas(v, slot, rect, scale);
     try {
-      const page = await pdf.getPage(v.i + 1);
-      if (v.dead) return;
-      const task = page.render({
-        canvas,
-        viewport: page.getViewport({ scale }),
-        transform: [1, 0, 0, 1, -rect[0] * scale, -rect[1] * scale],
-      });
-      v.task = task;
-      // 書いている間はPDFの描画を止め、線の追従を優先する
-      task.onContinue = (go) => { if (this.stroke) this.held = go; else go(); };
-      await task.promise;
-      if (v.dead) { canvas.width = canvas.height = 0; return; }
+      const p = this.pages[v.i];
+      if (p.paper) {
+        const ctx = canvas.getContext('2d');
+        ctx.setTransform(scale, 0, 0, scale, -rect[0] * scale, -rect[1] * scale);
+        drawPaper(ctx, p);
+      } else {
+        const page = await pdf.getPage(p.src + 1);
+        if (v.dead) return;
+        const task = page.render({
+          canvas,
+          viewport: page.getViewport({ scale }),
+          transform: [1, 0, 0, 1, -rect[0] * scale, -rect[1] * scale],
+        });
+        v.task = task;
+        // 書いている間はPDFの描画を止め、線の追従を優先する
+        task.onContinue = (go) => { if (this.stroke) this.held = go; else go(); };
+        await task.promise;
+        if (v.dead) { canvas.width = canvas.height = 0; return; }
+      }
       const old = [v[slot]];
       v[slot] = { canvas, rect, scale, full };
       if (slot === 'pdf' && full) { old.push(v.base); v.base = null; }
@@ -346,13 +353,47 @@ export class Viewer {
 
   // ---- 履歴 ----
 
-  #commit(page, before, after) {
-    this.ink.set(page, after);
-    this.undoStack.push({ page, before, after });
+  #commit(i, before, after) {
+    const { key } = this.pages[i];
+    this.ink.set(key, after);
+    this.#remember({ key, before, after });
+    this.on.change(key, after);
+  }
+
+  #remember(h) {
+    this.undoStack.push(h);
     if (this.undoStack.length > 300) this.undoStack.shift();
     this.redoStack = [];
-    this.on.change(page, after);
     this.on.history();
+  }
+
+  // ---- ページの追加と削除 ----
+
+  insertPage(i, page) {
+    this.#changePages([...this.pages.slice(0, i), page, ...this.pages.slice(i)], i);
+  }
+
+  removePage(i) {
+    if (this.pages.length > 1) this.#changePages(this.pages.filter((_, k) => k !== i), Math.max(0, i - 1));
+  }
+
+  #changePages(after, at) {
+    if (this.stroke) return;
+    this.#remember({ pages: true, before: this.pages, after, from: this.page, to: at });
+    this.#setPages(after, at);
+  }
+
+  #setPages(pages, at) {
+    this.clearSelection();
+    for (const v of this.views.values()) this.#unmount(v);
+    this.views.clear();
+    this.pages = pages;
+    this.maxW = Math.max(...pages.map((p) => p.w));
+    if (this.wasFit) this.z = this.fitZoom();
+    this.#layout();
+    this.page = -1; // 番号が同じでも、総数の表示を更新する
+    this.on.layout(pages);
+    this.goTo(at);
   }
 
   undo() { this.#step(this.undoStack, this.redoStack, 'before'); }
@@ -364,12 +405,17 @@ export class Viewer {
     if (!h) return;
     to.push(h);
     this.clearSelection();
-    this.ink.set(h.page, h[key]);
-    const v = this.views.get(h.page);
-    if (v) this.#drawInk(v);
-    const top = this.tops[h.page], bottom = top + this.sizes[h.page].h * this.z;
-    if (bottom < this.el.scrollTop || top > this.el.scrollTop + this.viewH) this.goTo(h.page);
-    this.on.change(h.page, h[key]);
+    if (h.pages) {
+      this.#setPages(h[key], key === 'before' ? h.from : h.to);
+    } else {
+      this.ink.set(h.key, h[key]);
+      const i = this.pages.findIndex((p) => p.key === h.key);
+      const v = this.views.get(i);
+      if (v) this.#drawInk(v);
+      const top = this.tops[i], bottom = top + this.pages[i].h * this.z;
+      if (bottom < this.el.scrollTop || top > this.el.scrollTop + this.viewH) this.goTo(i);
+      this.on.change(h.key, h[key]);
+    }
     this.on.history();
   }
 
@@ -381,7 +427,7 @@ export class Viewer {
     let a = this.#anchor(e.clientX - box.left, e.clientY - box.top);
     const grab = !forceErase && this.tool.type === 'lasso' && this.#grab(a, e.pointerType === 'mouse' ? 10 : 22);
     if (grab) a = grab.a;
-    const { w, h } = this.sizes[a.i];
+    const { w, h } = this.pages[a.i];
     const v = this.views.get(a.i);
     if (!v || !grab && ( a.x < 0 || a.y < 0 || a.x > w || a.y > h)) {
       this.clearSelection();
@@ -392,7 +438,7 @@ export class Viewer {
     const st = {
       id: e.pointerId, touch: e.pointerType === 'touch', pen: e.pointerType === 'pen', v,
       ox: e.clientX - a.x * this.z, oy: e.clientY - a.y * this.z, box,
-      before: this.ink.get(a.i) ?? [],
+      before: this.#inkOf(a.i),
     };
     this.stroke = st;
     if (!forceErase && t.type === 'lasso') {
@@ -501,7 +547,7 @@ export class Viewer {
         `<polygon class="lasso" points="${st.path.map(([a, b]) => `${round(a)},${round(b)}`).join(' ')}"/>`;
       return;
     }
-    const { w, h } = this.sizes[st.v.i];
+    const { w, h } = this.pages[st.v.i];
     const b = bounds(st.from);
     if (st.lasso === 'move') {
       // 見失わないよう、選択範囲の中心はページの中に留める
@@ -555,7 +601,7 @@ export class Viewer {
     if (!o) {
       o = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       o.setAttribute('class', 'select');
-      const { w, h } = this.sizes[v.i];
+      const { w, h } = this.pages[v.i];
       o.setAttribute('viewBox', `0 0 ${w} ${h}`);
       v.el.append(o);
     }
@@ -594,7 +640,7 @@ export class Viewer {
   #editSelection(map) {
     if (!this.sel || this.stroke) return;
     const { page, strokes } = this.sel;
-    const before = this.ink.get(page);
+    const before = this.#inkOf(page);
     const next = new Map(strokes.map((s) => [s, map(s)]));
     this.#apply(page, before, before.flatMap((s) => (next.has(s) ? next.get(s) ?? [] : [s])));
     this.#select(page, [...next.values()].filter(Boolean));
@@ -624,7 +670,7 @@ export class Viewer {
   /** 見えているページの、画面の中央あたりに貼る */
   paste() {
     if (!this.clip || !this.pdf || this.stroke) return;
-    const i = this.page, { w, h } = this.sizes[i];
+    const i = this.page, { w, h } = this.pages[i];
     const x = (this.el.scrollLeft + this.viewW / 2 - this.#left(i)) / this.z;
     const top = Math.max(0, (this.el.scrollTop - this.tops[i]) / this.z);
     const bottom = Math.min(h, (this.el.scrollTop + this.viewH - this.tops[i]) / this.z);
@@ -636,7 +682,7 @@ export class Viewer {
 
   #insert(page, strokes, t) {
     const added = strokes.map((s) => transform(s, t));
-    const before = this.ink.get(page) ?? [];
+    const before = this.#inkOf(page);
     this.#apply(page, before, [...before, ...added]);
     this.#select(page, added);
   }

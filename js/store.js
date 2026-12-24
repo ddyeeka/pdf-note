@@ -1,7 +1,8 @@
 // 端末内（IndexedDB）への保存。
-//   docs : 一覧に出す情報 { id, name, created, updated, pages, thumb, view }
+//   docs : 一覧に出す情報 { id, name, created, updated, pages, thumb, view, layout }
+//          layout はページを追加したときだけ持つ（paper.js の保存用の並び）
 //   files: 元のPDF { id, data: ArrayBuffer }（書き換えない）
-//   ink  : ページごとの書き込み { doc, page, strokes }
+//   ink  : ページごとの書き込み { doc, page, strokes }（page は paper.js の key）
 
 let dbp;
 function db() {
@@ -55,6 +56,10 @@ export async function getInk(id) {
 export const addDoc = (doc, data) => tx(['docs', 'files'], 'readwrite', (t) => {
   t.objectStore('docs').put(doc);
   t.objectStore('files').put({ id: doc.id, data });
+});
+
+export const deleteInk = (doc, pages) => tx(['ink'], 'readwrite', (t) => {
+  for (const page of pages) t.objectStore('ink').delete([doc, page]);
 });
 
 /** バックアップの1件ぶんを、まとめて書き込む（途中で失敗したら何も残らない） */

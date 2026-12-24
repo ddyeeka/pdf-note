@@ -1,5 +1,6 @@
 // 全データのバックアップ。1つのファイルに、次の順で並べる。
 //   'PDFNOTE1'（8バイト） | 目録の長さ（4バイト, LE） | 目録（JSON） | PDF本体を目録の順に連結
+import { isLayout } from './paper.js';
 import * as store from './store.js';
 
 const MAGIC = 'PDFNOTE1';
@@ -26,7 +27,7 @@ const isNum = Number.isFinite;
 
 function checkEntry({ doc, size, ink }) {
   const ok = typeof doc?.id === 'string' && typeof doc.name === 'string' && isNum(doc.updated) && isNum(doc.created) &&
-    isNum(doc.pages) && String(doc.thumb).startsWith('data:image/') && Number.isInteger(size) && size > 0 &&
+    isNum(doc.pages) && (doc.layout === undefined || isLayout(doc.layout)) && String(doc.thumb).startsWith('data:image/') && Number.isInteger(size) && size > 0 &&
     ink.every(([page, strokes]) => Number.isInteger(page) && page >= 0 && strokes.every((s) =>
       /^#[0-9a-f]{6}$/i.test(s.c) && (s.t === 'pen' || s.t === 'hl') && s.p.length >= 3 && s.p.length % 3 === 0 && s.p.every(isNum)));
   if (!ok) throw new Error('目録の内容が正しくありません');

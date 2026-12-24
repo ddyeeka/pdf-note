@@ -25,15 +25,15 @@ button:disabled { opacity: .3; cursor: default; }
 .primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 18px; background: var(--accent); color: #fff; font-weight: 600; }
 
 .plain { padding: 0 14px; color: var(--accent); font-weight: 600; }
-.head-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.head-actions { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 
 /* 一覧 */
 #library {
   height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch;
   padding: calc(env(safe-area-inset-top) + 24px) calc(env(safe-area-inset-right) + 28px) calc(env(safe-area-inset-bottom) + 32px) calc(env(safe-area-inset-left) + 28px);
 }
-#library header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 28px; }
-h1 { font-size: 26px; line-height: 1.3; margin: 0; }
+#library header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 28px; }
+h1 { white-space: nowrap; font-size: 26px; line-height: 1.3; margin: 0; }
 #docs { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 28px 24px; align-items: end; }
 .doc { position: relative; min-width: 0; }
 .doc .open { display: block; width: 100%; text-align: left; padding: 0; }
@@ -94,6 +94,7 @@ dialog p { margin: 0 0 16px; color: var(--sub); }
 dialog input { width: 100%; height: 44px; font: inherit; font-size: 16px; padding: 0 12px; margin: 6px 0 18px; border: 1px solid var(--line); border-radius: 8px; -webkit-user-select: text; user-select: text; }
 dialog .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 dialog .actions button { padding: 0 18px; }
+dialog .choice { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 dialog .danger { color: var(--danger); font-weight: 600; }
 dialog .danger.solid { background: var(--danger); color: #fff; }
 #busy, #toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 28px); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 12px 20px; border-radius: 10px; background: var(--ink); color: #fff; z-index: 10; }
